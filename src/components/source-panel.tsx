@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { SourceInfo } from "@/lib/image/storage";
-import { LIMITS } from "@/lib/image/shared";
 import { formatBytes } from "@/lib/format";
 import { Card, Stat } from "./ui";
 
@@ -13,11 +12,13 @@ export function SourcePanel({
   current,
   onSelect,
   onUploaded,
+  uploadLimit,
 }: {
   sources: SourceInfo[];
   current: SourceInfo;
   onSelect: (s: SourceInfo) => void;
   onUploaded: (s: SourceInfo) => void;
+  uploadLimit: number;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -31,7 +32,7 @@ export function SourcePanel({
   async function upload(file: File) {
     setError(null);
     // Client-side checks are a convenience only; the server re-validates by sniffing the bytes.
-    if (file.size > LIMITS.uploadBytes) return setError(`File is ${formatBytes(file.size)} — the limit is 20 MB.`);
+    if (file.size > uploadLimit) return setError(`File is ${formatBytes(file.size)} — the limit is ${formatBytes(uploadLimit)}.`);
     setLocalPreview(URL.createObjectURL(file));
     setBusy(true);
     try {
@@ -39,7 +40,7 @@ export function SourcePanel({
       body.append("file", file);
       const res = await fetch("/api/upload", { method: "POST", body });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? `Upload failed (HTTP ${res.status})`);
+      if (!res.ok) throw new Error([json.error ?? `Upload failed (HTTP ${res.status})`, json.detail].filter(Boolean).join(" — "));
       onUploaded(json as SourceInfo);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -79,7 +80,7 @@ export function SourcePanel({
             </button>
           )}
         </p>
-        <p className="relative text-[11px] text-muted">JPEG, PNG, WebP or AVIF · max 20 MB · max 50 MP · saved to uploads/</p>
+        <p className="relative text-[11px] text-muted">JPEG, PNG, WebP or AVIF · max {formatBytes(uploadLimit)} · max 50 MP · saved permanently</p>
         <input
           ref={inputRef}
           type="file"

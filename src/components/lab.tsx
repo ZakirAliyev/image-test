@@ -19,7 +19,7 @@ const NAV = [
   ["responsive", "Responsive"],
 ] as const;
 
-export function Lab({ samples }: { samples: SourceInfo[] }) {
+export function Lab({ samples, uploadLimit }: { samples: SourceInfo[]; uploadLimit: number }) {
   const [uploads, setUploads] = useState<SourceInfo[]>([]);
   const [current, setCurrent] = useState<SourceInfo | null>(samples[0] ?? null);
   const [variantsVersion, setVariantsVersion] = useState(0);
@@ -74,12 +74,13 @@ export function Lab({ samples }: { samples: SourceInfo[] }) {
           id="source"
           eyebrow="A · Original  /  B · next/image"
           title="Source image"
-          description="Upload an image (saved permanently to the uploads/ folder under its own file name) or pick a sample. The original is the baseline for every comparison; the hero on the right is the same file delivered by next/image."
+          description="Upload an image (saved permanently under its own file name: the uploads/ folder locally, Vercel Blob when deployed) or pick a sample. The original is the baseline for every comparison; the hero on the right is the same file delivered by next/image."
         >
           <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
             <SourcePanel
               sources={[...uploads, ...samples]}
               current={current}
+              uploadLimit={uploadLimit}
               onSelect={setCurrent}
               onUploaded={(s) => {
                 setUploads((u) => [s, ...u]);

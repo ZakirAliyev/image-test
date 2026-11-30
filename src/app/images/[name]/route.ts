@@ -2,7 +2,8 @@ import type { NextRequest } from "next/server";
 import { CONTENT_TYPE_BY_EXT, errorResponse, SECURITY_HEADERS } from "@/lib/image/http";
 import { parseTransformParams } from "@/lib/image/params";
 import { readSource } from "@/lib/image/storage";
-import { MIME } from "@/lib/image/config";
+import { MAX_RESPONSE_BYTES, MIME } from "@/lib/image/config";
+import { ImageError } from "@/lib/image/storage";
 import { transform } from "@/lib/image/transform";
 
 /**
@@ -34,6 +35,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/images/[name]">)
     }
 
     const r = await transform(input, params, req.headers.get("accept"));
+    if (r.data.byteLength > MAX_RESPONSE_BYTES) {
+      throw new ImageError("Output exceeds the 4.5 MB serverless response limit — lower w, q or use AVIF/WebP", 413);
+    }
     return new Response(new Uint8Array(r.data), {
       headers: {
         ...SECURITY_HEADERS,

@@ -17,7 +17,8 @@ export function errorResponse(err: unknown): Response {
     return Response.json({ error: `Could not process image: ${msg}` }, { status: 422 });
   }
   console.error("[image-lab]", err);
-  return Response.json({ error: "Internal error while processing the image" }, { status: 500 });
+  // The detail makes hosting problems (e.g. read-only filesystem, missing storage) diagnosable.
+  return Response.json({ error: "Internal error while processing the image", detail: msg.slice(0, 300) }, { status: 500 });
 }
 
 export const SECURITY_HEADERS = {

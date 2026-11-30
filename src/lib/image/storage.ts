@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp, { type Metadata } from "sharp";
-import { ACCEPTED_INPUT_FORMATS, IMAGE_NAME_RE, LIMITS, SAMPLES_DIR, UPLOADS_DIR } from "./config";
+import { blobEnabled, blobList, blobRead, blobSave } from "./blob-store";
+import { ACCEPTED_INPUT_FORMATS, IMAGE_NAME_RE, LIMITS, MIME, SAMPLES_DIR, UPLOAD_LIMIT_BYTES, UPLOADS_DIR } from "./config";
 
 sharp.cache({ memory: 64, files: 0, items: 50 });
 
@@ -37,19 +38,25 @@ async function exists(file: string): Promise<boolean> {
 }
 
 /**
- * Finds an image by its public name: first in samples/, then in uploads/.
+ * Loads an image by its public name: first samples/ (shipped with the app), then uploads —
+ * Vercel Blob when configured, otherwise the local uploads/ folder.
  * Only names matching IMAGE_NAME_RE are accepted — no traversal possible.
  */
-export async function locate(name: string): Promise<{ file: string; isUpload: boolean }> {
+async function load(name: string): Promise<{ data: Buffer; isUpload: boolean }> {
   const sample = safeJoin(SAMPLES_DIR, name);
-  if (await exists(sample)) return { file: sample, isUpload: false };
-  const upload = safeJoin(UPLOADS_DIR, name);
-  if (await exists(upload)) return { file: upload, isUpload: true };
+  if (await exists(sample)) return { data: await fs.readFile(sample), isUpload: false };
+  if (blobEnabled()) {
+    const data = await blobRead(name);
+    if (data) return { data, isUpload: true };
+  } else {
+    const upload = safeJoin(UPLOADS_DIR, name);
+    if (await exists(upload)) return { data: await fs.readFile(upload), isUpload: true };
+  }
   throw new ImageError("Image not found", 404);
 }
 
 export async function readSource(name: string): Promise<Buffer> {
-  return fs.readFile((await locate(name)).file);
+  return (await load(name)).data;
 }
 
 export function formatLabel(meta: Metadata): string {
@@ -60,9 +67,9 @@ export function formatLabel(meta: Metadata): string {
 export async function describe(name: string, buf?: Buffer, isUpload?: boolean): Promise<SourceInfo> {
   let data = buf;
   if (!data || isUpload === undefined) {
-    const loc = await locate(name);
-    data ??= await fs.readFile(loc.file);
-    isUpload ??= loc.isUpload;
+    const loaded = await load(name);
+    data ??= loaded.data;
+    isUpload ??= loaded.isUpload;
   }
   const meta = await sharp(data, { limitInputPixels: LIMITS.inputPixels }).metadata();
   return {
@@ -101,6 +108,7 @@ export function listSamples(): Promise<SourceInfo[]> {
 
 /** Newest first, so a fresh upload appears at the top. */
 export async function listUploads(): Promise<SourceInfo[]> {
+  if (blobEnabled()) return blobList();
   const items = await listDir(UPLOADS_DIR, true);
   const mtimes = new Map(
     await Promise.all(items.map(async (s) => [s.name, (await fs.stat(path.join(UPLOADS_DIR, s.name))).mtimeMs] as const)),
@@ -127,7 +135,9 @@ export function slugify(filename: string): string {
 /** Validates bytes by content sniffing (never trusting MIME type or extension) and stores them in uploads/. */
 export async function saveUpload(data: Buffer, originalName: string): Promise<SourceInfo> {
   if (data.byteLength === 0) throw new ImageError("The file is empty", 400);
-  if (data.byteLength > LIMITS.uploadBytes) throw new ImageError("File exceeds the 20 MB limit", 413);
+  if (data.byteLength > UPLOAD_LIMIT_BYTES) {
+    throw new ImageError(`File exceeds the ${UPLOAD_LIMIT_BYTES / 1024 / 1024} MB limit`, 413);
+  }
 
   let meta: Metadata;
   try {
@@ -150,14 +160,40 @@ export async function saveUpload(data: Buffer, originalName: string): Promise<So
     throw new ImageError("Image data is corrupt or truncated", 415);
   }
 
-  await fs.mkdir(UPLOADS_DIR, { recursive: true });
   const ext = fmt === "jpeg" ? "jpg" : fmt === "heif" ? "avif" : fmt;
   const slug = slugify(originalName);
-  // Never reuse a name (in either folder): URLs stay stable and caches never serve another image.
-  for (let i = 1; i <= 1000; i++) {
-    const name = `${slug}${i === 1 ? "" : `-${i}`}.${ext}`;
+  // Never reuse a name (in either location): URLs stay stable and caches never serve another image.
+  const candidates = function* () {
+    for (let i = 1; i <= 1000; i++) {
+      const name = `${slug}${i === 1 ? "" : `-${i}`}.${ext}`;
+      safeJoin(SAMPLES_DIR, name); // validates the name
+      yield name;
+    }
+  };
+  const notASample = async function* () {
+    for (const name of candidates()) if (!(await exists(path.join(SAMPLES_DIR, name)))) yield name;
+  };
+
+  if (blobEnabled()) {
+    const free: string[] = [];
+    for await (const n of notASample()) {
+      free.push(n);
+      if (free.length >= 50) break;
+    }
+    const contentType = MIME[ext === "jpg" ? "jpeg" : (ext as "png" | "webp" | "avif")];
+    return blobSave(free, data, contentType, (name) => describe(name, data, true));
+  }
+  if (process.env.VERCEL) {
+    throw new ImageError(
+      "Uploads on Vercel need persistent storage: the serverless filesystem is read-only. " +
+        "Create a Blob store (Vercel → Storage → Blob), connect it to this project and redeploy.",
+      503,
+    );
+  }
+
+  await fs.mkdir(UPLOADS_DIR, { recursive: true });
+  for await (const name of notASample()) {
     const file = safeJoin(UPLOADS_DIR, name);
-    if (await exists(safeJoin(SAMPLES_DIR, name))) continue;
     try {
       // "wx" fails if the file exists, so two concurrent uploads can't claim the same name.
       await fs.writeFile(file, data, { flag: "wx", mode: 0o644 });

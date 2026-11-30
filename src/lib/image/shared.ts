@@ -37,7 +37,6 @@ export const DEFAULT_QUALITY: Record<OutputFormat, number> = {
 export const ACCEPTED_INPUT_FORMATS = ["jpeg", "png", "webp", "heif"] as const;
 
 export const LIMITS = {
-  uploadBytes: 20 * 1024 * 1024, // 20 MB
   inputPixels: 50_000_000, // 50 MP
   maxOutputDimension: 4096,
   processTimeoutSeconds: 30,

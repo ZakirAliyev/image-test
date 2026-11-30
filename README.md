@@ -28,6 +28,33 @@ npm run build
 npm start
 ```
 
+## Deploying to Vercel
+
+Vercel functions have a **read-only filesystem** (only `/tmp` is writable) and a **4.5 MB request/response body limit**. The app adapts automatically when `VERCEL` is set:
+
+| | Local (`npm run dev` / `npm start`) | Vercel |
+|---|---|---|
+| Uploaded originals | `uploads/` folder | **Vercel Blob** (`uploads/<name>` + `uploads-meta/<name>.json`) |
+| Benchmark files | `.lab-data/variants/` | `/tmp/image-lab/variants/` (ephemeral, per instance) |
+| Upload limit | 20 MB | 4 MB |
+| Samples | `samples/` | `samples/` (bundled with the functions) |
+
+**One-time setup for uploads:**
+
+1. In Vercel, open your project → **Storage** → **Create** → **Blob**, and connect it to the project. This adds `BLOB_READ_WRITE_TOKEN`.
+2. If you created a **private** store, add the environment variable `BLOB_ACCESS=private` (the default is `public`).
+3. Redeploy.
+
+Without a Blob store, everything except uploading still works, and uploads return a 503 that explains this.
+
+`vercel.json` sets:
+
+- the region (`fra1`, Frankfurt, closest to the Caucasus; change it if your users are elsewhere);
+- `maxDuration` 300 s for the benchmark (needs Fluid compute, the default for new projects; on the legacy Hobby runtime use 60) and 60 s for uploads and transforms;
+- `no-store` for `/api/*`.
+
+On Vercel, `/_next/image` is served by Vercel's Image Optimization, which counts toward your plan's quota. The benchmark reports `x-vercel-cache` instead of `x-nextjs-cache`. Preview deployments with Deployment Protection return 401 to the benchmark's self-request for `/_next/image`, which the benchmark reports as a skip note.
+
 ## Commands
 
 | Command | What it does |
@@ -87,6 +114,7 @@ src/
     shared.ts      client-safe constants (widths, formats, limits, default qualities)
     config.ts      + server-only paths (samples/, uploads/, .lab-data/)
     storage.ts     name allowlist → safe path, upload validation/sniffing, readable unique names
+    blob-store.ts  Vercel Blob storage for uploads (used when a Blob token is configured)
     params.ts      strict query-param parser + Accept negotiation
     transform.ts   Sharp pipeline (orient → rect → resize/fit → flatten → encode)
     benchmark.ts   variant generation, Next.js optimizer measurement, PSNR, manifest
@@ -154,5 +182,6 @@ All image processing happens on the server, and the UI only calls the HTTP endpo
 - Resource Timing sizes can read 0 when a response comes from the memory cache. The UI then shows "size n/a". Browsers may also reuse a larger cached candidate from `srcset`, which is real browser behaviour.
 - Animated WebP/AVIF: only the first frame is processed.
 - The upload limit is enforced after the multipart body is parsed (plus an early `Content-Length` check). Production deployments should also limit body size at the proxy.
+- On Vercel, uploads over 4 MB are rejected because of the platform's body limit. Supporting bigger files would need direct browser-to-Blob uploads, and originals over 4.5 MB would have to be served from the Blob URL. Benchmark files live in `/tmp`, so a preview can 404 if a different function instance serves it. Re-run the benchmark in that case.
 - There is no delete button. Remove files from `uploads/` by hand. If you replace a file under the same name, `next/image` may serve the old optimized copy for up to 1 day (clear `.next/cache/images` to force it).
 - Sample photos come from picsum.photos (Unsplash licence). The `npm run samples` script falls back to synthetic images when offline.

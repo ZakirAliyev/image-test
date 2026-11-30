@@ -192,7 +192,8 @@ export async function* runBenchmark(name: string, opts: BenchOptions): AsyncGene
       const ext = fmt === "jpeg" ? "jpg" : fmt;
       const file = `next-${key}.${ext}`;
       await write(file, data);
-      const cache = res.headers.get("x-nextjs-cache") ?? "n/a";
+      // x-nextjs-cache on `next start`, x-vercel-cache when Vercel's image optimizer served it.
+      const cache = res.headers.get("x-nextjs-cache") ?? res.headers.get("x-vercel-cache") ?? "n/a";
       yield {
         type: "row",
         row: {

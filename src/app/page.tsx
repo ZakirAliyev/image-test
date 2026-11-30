@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { cacheLife } from "next/cache";
 import { Lab } from "@/components/lab";
+import { UPLOAD_LIMIT_BYTES } from "@/lib/image/config";
 import { listSamples } from "@/lib/image/storage";
 
 async function getSamples() {
@@ -19,5 +20,5 @@ export default function Home() {
 
 async function LabWithSamples() {
   const samples = await getSamples();
-  return <Lab samples={samples} />;
+  return <Lab samples={samples} uploadLimit={UPLOAD_LIMIT_BYTES} />;
 }

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "regions": ["fra1"],
+  "functions": {
+    "src/app/api/benchmark/route.ts": { "maxDuration": 300 },
+    "src/app/api/upload/route.ts": { "maxDuration": 60 },
+    "src/app/images/**/route.ts": { "maxDuration": 60 },
+    "src/app/variants/**/route.ts": { "maxDuration": 30 }
+  },
+  "headers": [
+    {
+      "source": "/images/(.*)",
+      "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
+    },
+    {
+      "source": "/api/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "no-store" }]
+    }
+  ]
+}
