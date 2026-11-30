@@ -17,10 +17,8 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/images/[name]">)
     // Parse first so invalid URLs fail fast without reading the file.
     const params = sp.size > 0 ? parseTransformParams(sp) : null;
     const input = await readSource(name);
-    // Upload names contain a random UUID and are never rewritten, so they are immutable.
-    const cacheControl = name.startsWith("u-")
-      ? "public, max-age=31536000, immutable"
-      : "public, max-age=3600, stale-while-revalidate=86400";
+    // Files can be replaced by hand in samples/ or uploads/, so originals are not marked immutable.
+    const cacheControl = "public, max-age=3600, stale-while-revalidate=86400";
 
     if (!params) {
       const ext = name.split(".").pop()!;

@@ -34,22 +34,23 @@ npm start
 |---|---|
 | `npm run dev` | Dev server |
 | `npm run build` / `npm start` | Production build / server |
-| `npm test` | Starts `next start` on :3123, runs the 32 integration tests, stops the server (**run `npm run build` first**) |
+| `npm test` | Starts `next start` on :3123, runs the 33 integration tests, stops the server (**run `npm run build` first**) |
 | `BASE_URL=http://localhost:3000 node --test --test-concurrency=1 tests/` | Runs the tests against a server that is already running |
 | `npm run typecheck` / `npm run lint` | TypeScript and ESLint |
 | `npm run samples` | Re-creates the sample images |
 
 ## The dashboard
 
-1. **Source**: upload (drag and drop or browse) or pick a sample. Shows the original's dimensions, format, alpha and byte size. The hero next to it is a `next/image` with `loading="eager"` + `fetchPriority="high"` (the LCP element). It reports the width, format and bytes the browser actually received.
-2. **Transformation playground (D)**: format (auto/AVIF/WebP/JPEG/PNG), quality 1–100, width, height, aspect ratio, fit mode, crop anchor and `auto=compress`. Each change builds a URL, fetches it (debounced, stale requests aborted) and shows original vs transformed side by side, at *Fit* or *100%* zoom. Stats include size, dimensions, reduction `((orig − opt) / orig) × 100`, server processing time and round-trip time.
-3. **Benchmark (A/B/C)**: streams rows as each file is produced.
+1. **Source**: upload (drag and drop or browse) or pick a sample. Uploads are **saved permanently to `uploads/`** under a readable name taken from the file name (`My Photo.JPG` → `uploads/my-photo.jpg`; a second file with the same name becomes `my-photo-2.jpg`, so nothing is ever overwritten). They stay in the list after a reload. You can also copy images straight into `uploads/` if their names are lowercase `a-z`, `0-9` and `-` with a `.jpg/.jpeg/.png/.webp/.avif` extension. Shows the original's dimensions, format, alpha and byte size. The hero next to it is a `next/image` with `loading="eager"` + `fetchPriority="high"` (the LCP element). It reports the width, format and bytes the browser actually received.
+2. **Versions**: every width (320…1920 plus full size) × format (AVIF/WebP/JPEG, plus PNG) of the selected image as a direct URL, such as `http://localhost:3000/images/my-photo.jpg?w=800&format=webp&q=70`. Each one has Copy, Open and Download. **Measure all versions** fetches each URL and fills in the real size, dimensions, reduction vs. the original and encode time. The quality and `auto=compress` settings apply to all URLs.
+3. **Transformation playground (D)**: format (auto/AVIF/WebP/JPEG/PNG), quality 1–100, width, height, aspect ratio, fit mode, crop anchor and `auto=compress`. Each change builds a URL, fetches it (debounced, stale requests aborted) and shows original vs transformed side by side, at *Fit* or *100%* zoom. Stats include size, dimensions, reduction `((orig − opt) / orig) × 100`, server processing time and round-trip time.
+4. **Benchmark (A/B/C)**: streams rows as each file is produced.
    - The original.
    - Sharp full-size re-encodes, which isolate the codec alone.
    - Real `/_next/image` responses for AVIF-, WebP- and legacy browsers.
    - Sharp variants at the same reference width as Next.js (like-for-like), with a size-by-width chart and the full variant matrix.
    - Columns: format, dimensions, file size, reduction, **bpp** (bits per pixel, size normalised by resolution), **PSNR** and processing time. Each row has a preview that links to the exact file.
-4. **Responsive delivery**: real iframes at 375/768/1440px load the same page with `srcset` + `sizes`, as either `next/image` (B) or a hand-built `<picture>` over the Sharp variants (C). Each frame reports `currentSrc`, the decoded size, the rendered width and the bytes from the Resource Timing API.
+5. **Responsive delivery**: real iframes at 375/768/1440px load the same page with `srcset` + `sizes`, as either `next/image` (B) or a hand-built `<picture>` over the Sharp variants (C). Each frame reports `currentSrc`, the decoded size, the rendered width and the bytes from the Resource Timing API.
 
 ### Measured vs estimated
 
@@ -72,6 +73,8 @@ Values tagged **measured** come from generated files or real requests. The only 
 
 Example: `/images/landscape-large.jpg?auto=format,compress&w=1200&h=400&fit=crop&q=75`
 
+`<name>` can be any file in `samples/` or `uploads/` (samples win if both exist). `GET /api/images` lists everything in `uploads/`, newest first.
+
 Response headers: `X-Image-Width/Height/Format/Quality`, `X-Original-Bytes`, `X-Process-Ms`, `Server-Timing`.
 
 Unknown, duplicated or out-of-range parameters return **400** instead of being silently coerced. That way every URL maps to exactly one output, and junk parameters can't be used to bust the cache.
@@ -82,8 +85,8 @@ Unknown, duplicated or out-of-range parameters return **400** instead of being s
 src/
   lib/image/
     shared.ts      client-safe constants (widths, formats, limits, default qualities)
-    config.ts      + server-only paths (samples/, .lab-data/)
-    storage.ts     name allowlist → safe path, upload validation/sniffing, TTL cleanup
+    config.ts      + server-only paths (samples/, uploads/, .lab-data/)
+    storage.ts     name allowlist → safe path, upload validation/sniffing, readable unique names
     params.ts      strict query-param parser + Accept negotiation
     transform.ts   Sharp pipeline (orient → rect → resize/fit → flatten → encode)
     benchmark.ts   variant generation, Next.js optimizer measurement, PSNR, manifest
@@ -93,10 +96,12 @@ src/
     page.tsx                       dashboard (sample metadata cached with 'use cache')
     frame/page.tsx                 page rendered inside the responsive iframes
     images/[name]/route.ts         A + D
-    api/upload/route.ts            uploads
+    api/upload/route.ts            uploads → uploads/<name>
+    api/images/route.ts            lists uploads/
     api/benchmark/route.ts         NDJSON stream of benchmark rows
     variants/[stem]/[file]/route.ts  serves generated Sharp files
-  components/                      dashboard UI (client components)
+  components/                      dashboard UI (client components; versions-panel.tsx = URL list)
+uploads/                           your uploaded originals (git-ignored, kept locally)
 tests/lab.test.mjs                 integration tests (Node test runner + Sharp decoding)
 ```
 
@@ -105,14 +110,14 @@ All image processing happens on the server, and the UI only calls the HTTP endpo
 - `formats: ['image/avif', 'image/webp']`.
 - `deviceSizes` equal to the Sharp widths (320…1920), so B and C can be compared at identical widths.
 - `qualities: [50, 60, 75, 85, 90]`, which Next 16 requires.
-- `minimumCacheTTL` of 30 days.
+- `minimumCacheTTL` of 1 day. Upload names are human-readable and a file can be replaced by hand, so a 30-day TTL could serve a stale optimized copy. In production, content-hashed names plus a 30+ day TTL is the better trade-off.
 - `localPatterns: [{ pathname: '/images/**', search: '' }]`. Next.js can only optimize originals, never `?w=…` URLs, which **prevents double optimization**.
 
 ### Security and resource limits
 
 - Image names must match `^[a-z0-9][a-z0-9-]{0,79}\.(jpg|jpeg|png|webp|avif)$`, and the resolved path must sit directly inside `samples/` or `.lab-data/uploads/`. No traversal is possible, and the variant routes are checked the same way.
-- Uploads: 20 MB and 50 MP max. The format is detected from the bytes (never the extension or MIME type), and only JPEG/PNG/WebP/AVIF are accepted. The file is fully decoded once to reject truncated or corrupt data, then stored under a random `u-<uuid>` name with an atomic write. SVG, GIF and TIFF are rejected.
-- Uploads and their variants are deleted after 2 hours, and the store is capped at 50 uploads.
+- Uploads: 20 MB and 50 MP max. The format is detected from the bytes (never the extension or MIME type), and only JPEG/PNG/WebP/AVIF are accepted. The file is fully decoded once to reject truncated or corrupt data, then stored under a slugified name. It is written with an exclusive-create flag, so concurrent uploads can't overwrite each other. SVG, GIF and TIFF are rejected.
+- `uploads/` is never cleaned automatically, and it is git-ignored so personal images aren't pushed. Generated benchmark variants live in `.lab-data/variants/` and can be deleted at any time.
 - Sharp: `limitInputPixels`, a 30 s timeout, a bounded libvips cache, and at most 3 concurrent jobs. Image responses carry `nosniff` and a sandboxing CSP.
 
 ## How to compare the benchmark results
@@ -126,7 +131,7 @@ All image processing happens on the server, and the UI only calls the HTTP endpo
 
 ## What the tests cover
 
-`npm test` runs 32 integration tests over HTTP and decodes every output with Sharp:
+`npm test` runs 33 integration tests over HTTP and decodes every output with Sharp:
 
 - **Originals**: served byte-identical, correct type and dimensions. The samples cover a 5000×3333 JPEG, a 1600×2400 portrait JPEG, a 3000×2000 WebP and a 1600×1000 PNG with alpha.
 - **Formats and sizes**: each sample to JPEG/WebP/AVIF at 320w, giving valid files with the aspect ratio kept.
@@ -136,7 +141,7 @@ All image processing happens on the server, and the UI only calls the HTTP endpo
 - **Negotiation**: `auto=format` by `Accept`, plus `Vary`.
 - **Statistics**: compression figures match file sizes.
 - **Rejected input**: 15 kinds of invalid or malicious URLs, including traversal attempts.
-- **Uploads**: content-sniffed (a PNG named `.jpg` is accepted as PNG), and JPEG/WebP/AVIF are accepted. GIF, TIFF, SVG, text, truncated, empty and >20 MB files are rejected, as is a non-multipart body.
+- **Uploads**: saved to `uploads/` byte-for-byte, content-sniffed (a PNG named `.jpg` is stored as `.png`), JPEG/WebP/AVIF accepted. Readable names (`ZZ … Şəkil (1).JPG` → `zz-…-sekil-1.jpg`), no overwrite on a repeated name (`-2`), listed newest first, and any version retrievable by URL. Files the tests create are deleted afterwards. GIF, TIFF, SVG, text, truncated, empty and >20 MB files are rejected, as is a non-multipart body.
 - **Next.js optimizer**: returns AVIF/WebP at configured widths, and refuses transformed URLs and widths not in the allowlist.
 - **Benchmark**: correct variant count, and 1920 is skipped for a 1600px source. Every variant's bytes, format and dimensions match the decoded file. Manifest and PSNR are present.
 - **Responsive markup**: frames emit the expected `srcset`/`sizes` for both strategies.
@@ -149,5 +154,5 @@ All image processing happens on the server, and the UI only calls the HTTP endpo
 - Resource Timing sizes can read 0 when a response comes from the memory cache. The UI then shows "size n/a". Browsers may also reuse a larger cached candidate from `srcset`, which is real browser behaviour.
 - Animated WebP/AVIF: only the first frame is processed.
 - The upload limit is enforced after the multipart body is parsed (plus an early `Content-Length` check). Production deployments should also limit body size at the proxy.
-- Uploaded images live only in the current tab's list; reload the page and they are no longer selectable, although the files stay on disk until the 2 h TTL.
+- There is no delete button. Remove files from `uploads/` by hand. If you replace a file under the same name, `next/image` may serve the old optimized copy for up to 1 day (clear `.next/cache/images` to force it).
 - Sample photos come from picsum.photos (Unsplash licence). The `npm run samples` script falls back to synthetic images when offline.

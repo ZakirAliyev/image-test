@@ -40,8 +40,6 @@ export const LIMITS = {
   uploadBytes: 20 * 1024 * 1024, // 20 MB
   inputPixels: 50_000_000, // 50 MP
   maxOutputDimension: 4096,
-  uploadTtlMs: 2 * 60 * 60 * 1000, // uploads + their variants are deleted after 2 h
-  maxUploads: 50,
   processTimeoutSeconds: 30,
   maxConcurrentJobs: 3,
 };

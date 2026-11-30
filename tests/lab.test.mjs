@@ -1,6 +1,6 @@
 // Integration tests: exercise the real HTTP endpoints and decode every output with Sharp.
 // Run with `npm test` (starts a production server) or BASE_URL=http://localhost:3000 node --test tests/
-import { test, describe } from "node:test";
+import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -8,6 +8,8 @@ import sharp from "sharp";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 const SAMPLES = path.join(process.cwd(), "samples");
+const UPLOADS = path.join(process.cwd(), "uploads");
+const VARIANTS = path.join(process.cwd(), ".lab-data", "variants");
 const AVIF_ACCEPT = "image/avif,image/webp,image/*,*/*;q=0.8";
 
 async function get(urlPath, headers = {}) {
@@ -26,11 +28,22 @@ async function pixel(buf, x, y) {
   const i = (y * info.width + x) * 4;
   return { r: data[i], g: data[i + 1], b: data[i + 2], a: data[i + 3] };
 }
+// Files the tests put into uploads/ are removed afterwards, so your own uploads are never touched.
+const created = new Set();
+after(async () => {
+  for (const name of created) {
+    await fs.rm(path.join(UPLOADS, name), { force: true });
+    await fs.rm(path.join(VARIANTS, name.replace(/\.([a-z0-9]+)$/, "-$1")), { recursive: true, force: true });
+  }
+});
+
 async function upload(buf, filename, type = "application/octet-stream") {
   const form = new FormData();
   form.append("file", new Blob([buf], { type }), filename);
   const res = await fetch(`${BASE}/api/upload`, { method: "POST", body: form });
-  return { res, json: await res.json() };
+  const json = await res.json();
+  if (res.ok) created.add(json.name);
+  return { res, json };
 }
 
 const SAMPLE_DIMS = {
@@ -184,9 +197,12 @@ describe("uploads", () => {
     const png = await sharp({ create: { width: 300, height: 200, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 0.5 } } })
       .png()
       .toBuffer();
-    const { res, json } = await upload(png, "misnamed.jpg", "image/jpeg");
+    const { res, json } = await upload(png, "zz-lab-test-misnamed.jpg", "image/jpeg");
     assert.equal(res.status, 201, JSON.stringify(json));
-    assert.match(json.name, /^u-[0-9a-f-]{36}\.png$/);
+    assert.match(json.name, /^zz-lab-test-misnamed(-\d+)?\.png$/);
+    assert.equal(json.isUpload, true);
+    const onDisk = await fs.readFile(path.join(UPLOADS, json.name));
+    assert.ok(onDisk.equals(png), "file in uploads/ should be the exact uploaded bytes");
     assert.deepEqual([json.width, json.height, json.format, json.hasAlpha, json.bytes], [300, 200, "png", true, png.length]);
     const { body } = await get(`/images/${json.name}`);
     assert.ok(body.equals(png));
@@ -197,12 +213,29 @@ describe("uploads", () => {
   test("accepts portrait JPEG, WebP and AVIF uploads", async () => {
     for (const [fmt, ext] of [["jpeg", "jpg"], ["webp", "webp"], ["avif", "avif"]]) {
       const buf = await sharp(path.join(SAMPLES, "portrait.jpg")).resize(200).toFormat(fmt).toBuffer();
-      const { res, json } = await upload(buf, `x.${ext}`);
+      const { res, json } = await upload(buf, `zz-lab-test-x.${ext}`);
       assert.equal(res.status, 201, `${fmt}: ${JSON.stringify(json)}`);
       assert.equal(json.format, fmt);
       assert.deepEqual([json.width, json.height], [200, 300]);
       assert.ok(json.name.endsWith(`.${ext}`));
     }
+  });
+
+  test("keeps a readable file name, never overwrites, and lists uploads", async () => {
+    const buf = await sharp(path.join(SAMPLES, "city.webp")).resize(240).jpeg().toBuffer();
+    const a = await upload(buf, "ZZ Lab Test Şəkil (1).JPG");
+    const b = await upload(buf, "ZZ Lab Test Şəkil (1).JPG");
+    assert.equal(a.res.status, 201);
+    assert.match(a.json.name, /^zz-lab-test-sekil-1(-\d+)?\.jpg$/);
+    assert.notEqual(a.json.name, b.json.name, "second upload must get a new name");
+    assert.match(b.json.name, /^zz-lab-test-sekil-1-\d+\.jpg$/);
+    const list = await (await fetch(`${BASE}/api/images`)).json();
+    const names = list.uploads.map((u) => u.name);
+    assert.ok(names.includes(a.json.name) && names.includes(b.json.name));
+    assert.equal(names.indexOf(b.json.name) < names.indexOf(a.json.name), true, "newest first");
+    // Any version is available by URL
+    const v = await img(`/images/${b.json.name}?w=120&h=120&fit=crop&format=avif&q=60`);
+    assert.deepEqual([v.format, v.meta.width, v.meta.height], ["avif", 120, 120]);
   });
 
   test("rejects unsupported, invalid and oversized files", async () => {

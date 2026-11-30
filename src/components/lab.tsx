@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SourceInfo } from "@/lib/image/storage";
 import { BenchmarkPanel } from "./benchmark-panel";
 import { HeroPreview } from "./hero-preview";
@@ -9,9 +9,11 @@ import { SourcePanel } from "./source-panel";
 import { TransformPlayground } from "./transform-playground";
 import { Section, ThemeToggle } from "./ui";
 import { useFormatSupport } from "./use-format-support";
+import { VersionsPanel } from "./versions-panel";
 
 const NAV = [
   ["source", "Source"],
+  ["versions", "Versions"],
   ["transform", "Transform"],
   ["benchmark", "Benchmark"],
   ["responsive", "Responsive"],
@@ -22,6 +24,21 @@ export function Lab({ samples }: { samples: SourceInfo[] }) {
   const [current, setCurrent] = useState<SourceInfo | null>(samples[0] ?? null);
   const [variantsVersion, setVariantsVersion] = useState(0);
   const support = useFormatSupport(samples[0]?.name ?? "");
+
+  // uploads/ changes at runtime, so it is read on the client instead of being baked into the cached page.
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/images")
+      .then((r) => (r.ok ? r.json() : { uploads: [] }))
+      .then((d: { uploads: SourceInfo[] }) => {
+        if (!alive) return;
+        setUploads((cur) => [...cur, ...d.uploads.filter((u) => !cur.some((c) => c.name === u.name))]);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   if (!current) {
     return (
@@ -57,7 +74,7 @@ export function Lab({ samples }: { samples: SourceInfo[] }) {
           id="source"
           eyebrow="A · Original  /  B · next/image"
           title="Source image"
-          description="Upload an image or pick a sample. The original is the baseline for every comparison; the hero on the right is the same file delivered by next/image."
+          description="Upload an image (saved permanently to the uploads/ folder under its own file name) or pick a sample. The original is the baseline for every comparison; the hero on the right is the same file delivered by next/image."
         >
           <div className="grid gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
             <SourcePanel
@@ -71,6 +88,15 @@ export function Lab({ samples }: { samples: SourceInfo[] }) {
             />
             <HeroPreview source={current} />
           </div>
+        </Section>
+
+        <Section
+          id="versions"
+          eyebrow="URLs"
+          title="Versions"
+          description="Every width × format of this image as a direct URL. Copy, open or download any of them, or measure them all to see real sizes."
+        >
+          <VersionsPanel source={current} />
         </Section>
 
         <Section

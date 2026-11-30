@@ -1,15 +1,7 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp, { type Metadata } from "sharp";
-import {
-  ACCEPTED_INPUT_FORMATS,
-  IMAGE_NAME_RE,
-  LIMITS,
-  SAMPLES_DIR,
-  UPLOADS_DIR,
-  VARIANTS_DIR,
-} from "./config";
+import { ACCEPTED_INPUT_FORMATS, IMAGE_NAME_RE, LIMITS, SAMPLES_DIR, UPLOADS_DIR } from "./config";
 
 sharp.cache({ memory: 64, files: 0, items: 50 });
 
@@ -32,25 +24,32 @@ export interface SourceInfo {
   isUpload: boolean;
 }
 
-/**
- * Resolves a public image name to a file path. Only names matching IMAGE_NAME_RE are accepted
- * and the resolved path must stay inside the samples/uploads directory — no traversal possible.
- */
-export function resolveSourcePath(name: string): string {
+/** Joins an allowlisted name onto a directory and verifies the result stays directly inside it. */
+function safeJoin(dir: string, name: string): string {
   if (!IMAGE_NAME_RE.test(name)) throw new ImageError("Invalid image name", 400);
-  const dir = name.startsWith("u-") ? UPLOADS_DIR : SAMPLES_DIR;
   const file = path.resolve(dir, name);
   if (path.dirname(file) !== dir) throw new ImageError("Invalid image name", 400);
   return file;
 }
 
+async function exists(file: string): Promise<boolean> {
+  return fs.stat(file).then((s) => s.isFile(), () => false);
+}
+
+/**
+ * Finds an image by its public name: first in samples/, then in uploads/.
+ * Only names matching IMAGE_NAME_RE are accepted — no traversal possible.
+ */
+export async function locate(name: string): Promise<{ file: string; isUpload: boolean }> {
+  const sample = safeJoin(SAMPLES_DIR, name);
+  if (await exists(sample)) return { file: sample, isUpload: false };
+  const upload = safeJoin(UPLOADS_DIR, name);
+  if (await exists(upload)) return { file: upload, isUpload: true };
+  throw new ImageError("Image not found", 404);
+}
+
 export async function readSource(name: string): Promise<Buffer> {
-  const file = resolveSourcePath(name);
-  try {
-    return await fs.readFile(file);
-  } catch {
-    throw new ImageError("Image not found", 404);
-  }
+  return fs.readFile((await locate(name)).file);
 }
 
 export function formatLabel(meta: Metadata): string {
@@ -58,8 +57,13 @@ export function formatLabel(meta: Metadata): string {
   return meta.format ?? "unknown";
 }
 
-export async function describe(name: string, buf?: Buffer): Promise<SourceInfo> {
-  const data = buf ?? (await readSource(name));
+export async function describe(name: string, buf?: Buffer, isUpload?: boolean): Promise<SourceInfo> {
+  let data = buf;
+  if (!data || isUpload === undefined) {
+    const loc = await locate(name);
+    data ??= await fs.readFile(loc.file);
+    isUpload ??= loc.isUpload;
+  }
   const meta = await sharp(data, { limitInputPixels: LIMITS.inputPixels }).metadata();
   return {
     name,
@@ -68,22 +72,60 @@ export async function describe(name: string, buf?: Buffer): Promise<SourceInfo> 
     height: meta.autoOrient.height,
     format: formatLabel(meta),
     hasAlpha: meta.hasAlpha,
-    isUpload: name.startsWith("u-"),
+    isUpload,
   };
 }
 
-export async function listSamples(): Promise<SourceInfo[]> {
+async function listDir(dir: string, isUpload: boolean): Promise<SourceInfo[]> {
   let names: string[] = [];
   try {
-    names = (await fs.readdir(SAMPLES_DIR)).filter((n) => IMAGE_NAME_RE.test(n)).sort();
+    names = (await fs.readdir(dir)).filter((n) => IMAGE_NAME_RE.test(n)).sort();
   } catch {
     return [];
   }
-  return Promise.all(names.map((n) => describe(n)));
+  const out = await Promise.all(
+    names.map(async (n) => {
+      try {
+        return await describe(n, await fs.readFile(path.join(dir, n)), isUpload);
+      } catch {
+        return null; // skip unreadable / non-image files someone dropped into the folder
+      }
+    }),
+  );
+  return out.filter((s): s is SourceInfo => s !== null);
 }
 
-/** Validates bytes by content sniffing (never trusting MIME type or extension) and stores them. */
-export async function saveUpload(data: Buffer): Promise<SourceInfo> {
+export function listSamples(): Promise<SourceInfo[]> {
+  return listDir(SAMPLES_DIR, false);
+}
+
+/** Newest first, so a fresh upload appears at the top. */
+export async function listUploads(): Promise<SourceInfo[]> {
+  const items = await listDir(UPLOADS_DIR, true);
+  const mtimes = new Map(
+    await Promise.all(items.map(async (s) => [s.name, (await fs.stat(path.join(UPLOADS_DIR, s.name))).mtimeMs] as const)),
+  );
+  return items.sort((a, b) => mtimes.get(b.name)! - mtimes.get(a.name)!);
+}
+
+/** "My Holiday Photo (1).JPG" → "my-holiday-photo-1" */
+export function slugify(filename: string): string {
+  const base = filename.replace(/\.[^.]*$/, "");
+  const slug = base
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/ə/g, "e")
+    .replace(/ı/g, "i")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/, "");
+  return slug || "image";
+}
+
+/** Validates bytes by content sniffing (never trusting MIME type or extension) and stores them in uploads/. */
+export async function saveUpload(data: Buffer, originalName: string): Promise<SourceInfo> {
   if (data.byteLength === 0) throw new ImageError("The file is empty", 400);
   if (data.byteLength > LIMITS.uploadBytes) throw new ImageError("File exceeds the 20 MB limit", 413);
 
@@ -108,39 +150,27 @@ export async function saveUpload(data: Buffer): Promise<SourceInfo> {
     throw new ImageError("Image data is corrupt or truncated", 415);
   }
 
-  await cleanupUploads();
-  const ext = fmt === "jpeg" ? "jpg" : fmt === "heif" ? "avif" : fmt;
-  const name = `u-${randomUUID()}.${ext}`;
-  const file = resolveSourcePath(name);
   await fs.mkdir(UPLOADS_DIR, { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, data, { mode: 0o600 });
-  await fs.rename(tmp, file);
-  return describe(name, data);
-}
-
-/** Deletes expired uploads (and their generated variants) and caps the total count. */
-export async function cleanupUploads(): Promise<void> {
-  let entries: string[];
-  try {
-    entries = await fs.readdir(UPLOADS_DIR);
-  } catch {
-    return;
+  const ext = fmt === "jpeg" ? "jpg" : fmt === "heif" ? "avif" : fmt;
+  const slug = slugify(originalName);
+  // Never reuse a name (in either folder): URLs stay stable and caches never serve another image.
+  for (let i = 1; i <= 1000; i++) {
+    const name = `${slug}${i === 1 ? "" : `-${i}`}.${ext}`;
+    const file = safeJoin(UPLOADS_DIR, name);
+    if (await exists(safeJoin(SAMPLES_DIR, name))) continue;
+    try {
+      // "wx" fails if the file exists, so two concurrent uploads can't claim the same name.
+      await fs.writeFile(file, data, { flag: "wx", mode: 0o644 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw err;
+    }
+    return describe(name, data, true);
   }
-  const now = Date.now();
-  const stats = await Promise.all(
-    entries.map(async (n) => ({ n, s: await fs.stat(path.join(UPLOADS_DIR, n)).catch(() => null) })),
-  );
-  const live = stats.filter((e) => e.s).sort((a, b) => b.s!.mtimeMs - a.s!.mtimeMs);
-  const doomed = live.filter((e, i) => now - e.s!.mtimeMs > LIMITS.uploadTtlMs || i >= LIMITS.maxUploads - 1 || e.n.endsWith(".tmp"));
-  await Promise.all(
-    doomed.map(async ({ n }) => {
-      await fs.rm(path.join(UPLOADS_DIR, n), { force: true });
-      await fs.rm(path.join(VARIANTS_DIR, stem(n)), { recursive: true, force: true });
-    }),
-  );
+  throw new ImageError("Could not find a free file name", 409);
 }
 
+/** Variant folder name: "photo.jpg" → "photo-jpg" (keeps photo.jpg and photo.png apart). */
 export function stem(name: string): string {
-  return name.replace(/\.[a-z0-9]+(\.\d+\.tmp)?$/, "");
+  return name.replace(/\.([a-z0-9]+)$/, "-$1");
 }

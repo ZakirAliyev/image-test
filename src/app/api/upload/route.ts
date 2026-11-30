@@ -13,7 +13,7 @@ export async function POST(req: Request) {
     const file = form.get("file");
     if (!(file instanceof File)) throw new ImageError("Missing 'file' field", 400);
     if (file.size > LIMITS.uploadBytes) throw new ImageError("File exceeds the 20 MB limit", 413);
-    const info = await saveUpload(Buffer.from(await file.arrayBuffer()));
+    const info = await saveUpload(Buffer.from(await file.arrayBuffer()), file.name);
     return Response.json(info, { status: 201 });
   } catch (err) {
     return errorResponse(err);

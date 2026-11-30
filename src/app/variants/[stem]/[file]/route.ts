@@ -4,7 +4,7 @@ import { VARIANTS_DIR } from "@/lib/image/config";
 import { CONTENT_TYPE_BY_EXT, errorResponse, SECURITY_HEADERS } from "@/lib/image/http";
 import { ImageError } from "@/lib/image/storage";
 
-const STEM_RE = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const STEM_RE = /^[a-z0-9][a-z0-9-]{0,90}$/;
 const FILE_RE = /^[a-z0-9][a-z0-9-]{0,40}\.(jpg|png|webp|avif)$/;
 
 /** Serves files written by the Sharp benchmark (strategy C). URLs carry ?v=<run> so they can be cached. */

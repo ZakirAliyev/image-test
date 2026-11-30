@@ -16,8 +16,9 @@ const nextConfig: NextConfig = {
     // Sources are originals only (no query string): prevents double optimization of
     // already-transformed /images/x.jpg?w=… URLs and stops arbitrary-parameter abuse.
     localPatterns: [{ pathname: "/images/**", search: "" }],
-    // Uploads have immutable UUID names; samples rarely change. 30 days.
-    minimumCacheTTL: 60 * 60 * 24 * 30,
+    // 1 day. Files in uploads/ keep human-readable names and may be replaced by hand, so a very long
+    // TTL would serve stale optimized copies. With content-hashed names in production, raise this to 30+ days.
+    minimumCacheTTL: 60 * 60 * 24,
   },
   turbopack: {
     rules: {

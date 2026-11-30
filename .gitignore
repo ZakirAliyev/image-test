@@ -40,5 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# image lab: uploads and generated variants
+# image lab: generated variants and your uploaded originals (kept local, not pushed)
 /.lab-data
+/uploads

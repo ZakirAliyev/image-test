@@ -79,7 +79,7 @@ export function SourcePanel({
             </button>
           )}
         </p>
-        <p className="relative text-[11px] text-muted">JPEG, PNG, WebP or AVIF · max 20 MB · max 50 MP</p>
+        <p className="relative text-[11px] text-muted">JPEG, PNG, WebP or AVIF · max 20 MB · max 50 MP · saved to uploads/</p>
         <input
           ref={inputRef}
           type="file"
@@ -130,7 +130,7 @@ export function SourcePanel({
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <Stat label="File" value={current.isUpload ? "uploaded image" : current.name} />
+        <Stat label="File" value={current.name} sub={current.isUpload ? "uploads/" : "samples/"} />
         <Stat label="Format" value={current.format.toUpperCase()} sub={current.hasAlpha ? "has alpha channel" : "no alpha"} />
         <Stat label="Dimensions" value={`${current.width} × ${current.height}`} sub={`${((current.width * current.height) / 1e6).toFixed(1)} MP`} />
         <Stat label="File size" value={formatBytes(current.bytes)} sub={`${current.bytes.toLocaleString()} bytes`} kind="measured" />
