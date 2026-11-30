@@ -1,36 +1,153 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# image-test
 
-## Getting Started
+**Image Optimization Lab.** A local Next.js app that compares production image-delivery strategies side by side. Every number it shows comes from a real file or a real HTTP request.
 
-First, run the development server:
+| | Strategy | Where |
+|---|---|---|
+| A | **Original**: untouched bytes, the baseline | `GET /images/<name>` |
+| B | **Next.js Image**: `next/image` + built-in optimizer (AVIF → WebP) | `/_next/image`, hero + responsive demo |
+| C | **Sharp variants**: pre-generated JPEG/WebP/AVIF at 320–1920px | `POST /api/benchmark` → `.lab-data/variants/` |
+| D | **URL transformations**: Imgix/Prismic-style on-the-fly transforms | `GET /images/<name>?w=…&q=…` |
+
+> D only shows how image CDNs transform originals through URL parameters. It runs on this one Node process, with no edge cache and no global distribution. It is **not** a CDN.
+
+## Quick start
+
+Requires Node 20.9+.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run samples   # downloads 3 photos from picsum.photos and builds a transparent PNG (already committed in samples/)
+npm run dev       # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Production:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm run build
+npm start
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Commands
 
-## Learn More
+| Command | What it does |
+|---|---|
+| `npm run dev` | Dev server |
+| `npm run build` / `npm start` | Production build / server |
+| `npm test` | Starts `next start` on :3123, runs the 32 integration tests, stops the server (**run `npm run build` first**) |
+| `BASE_URL=http://localhost:3000 node --test --test-concurrency=1 tests/` | Runs the tests against a server that is already running |
+| `npm run typecheck` / `npm run lint` | TypeScript and ESLint |
+| `npm run samples` | Re-creates the sample images |
 
-To learn more about Next.js, take a look at the following resources:
+## The dashboard
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. **Source**: upload (drag and drop or browse) or pick a sample. Shows the original's dimensions, format, alpha and byte size. The hero next to it is a `next/image` with `loading="eager"` + `fetchPriority="high"` (the LCP element). It reports the width, format and bytes the browser actually received.
+2. **Transformation playground (D)**: format (auto/AVIF/WebP/JPEG/PNG), quality 1–100, width, height, aspect ratio, fit mode, crop anchor and `auto=compress`. Each change builds a URL, fetches it (debounced, stale requests aborted) and shows original vs transformed side by side, at *Fit* or *100%* zoom. Stats include size, dimensions, reduction `((orig − opt) / orig) × 100`, server processing time and round-trip time.
+3. **Benchmark (A/B/C)**: streams rows as each file is produced.
+   - The original.
+   - Sharp full-size re-encodes, which isolate the codec alone.
+   - Real `/_next/image` responses for AVIF-, WebP- and legacy browsers.
+   - Sharp variants at the same reference width as Next.js (like-for-like), with a size-by-width chart and the full variant matrix.
+   - Columns: format, dimensions, file size, reduction, **bpp** (bits per pixel, size normalised by resolution), **PSNR** and processing time. Each row has a preview that links to the exact file.
+4. **Responsive delivery**: real iframes at 375/768/1440px load the same page with `srcset` + `sizes`, as either `next/image` (B) or a hand-built `<picture>` over the Sharp variants (C). Each frame reports `currentSrc`, the decoded size, the rendered width and the bytes from the Resource Timing API.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### Measured vs estimated
 
-## Deploy on Vercel
+Values tagged **measured** come from generated files or real requests. The only **estimate** is "Download on 4G", which is measured bytes ÷ an assumed 9 Mbps link. It is labelled with that assumption.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## URL transformation API
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+`GET /images/<name>?<params>`. With no query string you get the original bytes.
+
+| Param | Values | Notes |
+|---|---|---|
+| `w`, `h` | 1–4096 | Never upscales. If the request is bigger than the source, the output stays at source size and `X-Upscale-Prevented: 1` is set |
+| `q` | 1–100 | Defaults: AVIF 50, WebP 75, JPEG 75 (AVIF's scale differs, so q50 ≈ JPEG q75–80 visually) |
+| `fit` | `contain` (default), `cover`, `crop`, `fill` | `contain`: fits inside w×h. `cover`: covers w×h with no crop. `crop`: exact w×h, cropped. `fill`: fits and pads to exact w×h |
+| `crop` | `center`, `entropy`, `attention` | Anchor for `fit=crop` |
+| `format` / `fm` | `avif`, `webp`, `jpeg`/`jpg`, `png` | |
+| `auto` | `format`, `compress` (comma list) | `format`: negotiated from `Accept` (AVIF → WebP → explicit `format` → source format), with `Vary: Accept`. `compress`: mozjpeg + progressive, higher WebP/AVIF effort, PNG palette |
+| `rect` | `x,y,w,h` | Source-pixel crop applied before resizing. Must stay inside the image |
+| `bg` | `rrggbb` | Padding colour for `fit=fill` and the flatten colour for JPEG output |
+
+Example: `/images/landscape-large.jpg?auto=format,compress&w=1200&h=400&fit=crop&q=75`
+
+Response headers: `X-Image-Width/Height/Format/Quality`, `X-Original-Bytes`, `X-Process-Ms`, `Server-Timing`.
+
+Unknown, duplicated or out-of-range parameters return **400** instead of being silently coerced. That way every URL maps to exactly one output, and junk parameters can't be used to bust the cache.
+
+## Architecture
+
+```
+src/
+  lib/image/
+    shared.ts      client-safe constants (widths, formats, limits, default qualities)
+    config.ts      + server-only paths (samples/, .lab-data/)
+    storage.ts     name allowlist → safe path, upload validation/sniffing, TTL cleanup
+    params.ts      strict query-param parser + Accept negotiation
+    transform.ts   Sharp pipeline (orient → rect → resize/fit → flatten → encode)
+    benchmark.ts   variant generation, Next.js optimizer measurement, PSNR, manifest
+    limit.ts       concurrency gate (3 parallel transforms)
+    http.ts        error → status mapping, security headers
+  app/
+    page.tsx                       dashboard (sample metadata cached with 'use cache')
+    frame/page.tsx                 page rendered inside the responsive iframes
+    images/[name]/route.ts         A + D
+    api/upload/route.ts            uploads
+    api/benchmark/route.ts         NDJSON stream of benchmark rows
+    variants/[stem]/[file]/route.ts  serves generated Sharp files
+  components/                      dashboard UI (client components)
+tests/lab.test.mjs                 integration tests (Node test runner + Sharp decoding)
+```
+
+All image processing happens on the server, and the UI only calls the HTTP endpoints. `next.config.ts` sets:
+
+- `formats: ['image/avif', 'image/webp']`.
+- `deviceSizes` equal to the Sharp widths (320…1920), so B and C can be compared at identical widths.
+- `qualities: [50, 60, 75, 85, 90]`, which Next 16 requires.
+- `minimumCacheTTL` of 30 days.
+- `localPatterns: [{ pathname: '/images/**', search: '' }]`. Next.js can only optimize originals, never `?w=…` URLs, which **prevents double optimization**.
+
+### Security and resource limits
+
+- Image names must match `^[a-z0-9][a-z0-9-]{0,79}\.(jpg|jpeg|png|webp|avif)$`, and the resolved path must sit directly inside `samples/` or `.lab-data/uploads/`. No traversal is possible, and the variant routes are checked the same way.
+- Uploads: 20 MB and 50 MP max. The format is detected from the bytes (never the extension or MIME type), and only JPEG/PNG/WebP/AVIF are accepted. The file is fully decoded once to reject truncated or corrupt data, then stored under a random `u-<uuid>` name with an atomic write. SVG, GIF and TIFF are rejected.
+- Uploads and their variants are deleted after 2 hours, and the store is capped at 50 uploads.
+- Sharp: `limitInputPixels`, a 30 s timeout, a bounded libvips cache, and at most 3 concurrent jobs. Image responses carry `nosniff` and a sandboxing CSP.
+
+## How to compare the benchmark results
+
+1. Pick an image and click **Run benchmark**. Keep the reference width at 1280 (or the closest the source allows).
+2. **Codec only**: compare the three *Sharp · full size* rows. Same pixels, different encoder. Look at size together with PSNR.
+3. **Next.js vs Sharp**: compare *Next.js Image · AVIF/WebP* against *Sharp · AVIF/WebP <ref>w*. They have the same dimensions, so bpp and bytes are directly comparable. Next.js processing time is an HTTP round-trip. `cache HIT` means the result was served from `.next/cache/images` and says nothing about encode cost; rebuild or clear that folder to measure a cold encode.
+4. **Responsive savings**: the chart and variant matrix show how bytes grow with width. In the responsive demo, compare what each viewport downloaded against the original size.
+5. **Quality**: PSNR is computed in RGB against a lossless resize of the original at the same dimensions. Roughly, ≥ 40 dB is usually indistinguishable and 35–40 dB is good. PSNR is a crude metric that doesn't model perception, so always check the side-by-side view at **100%** as well.
+6. Re-run with different qualities and *Encoder effort* to see the size/CPU trade-off.
+
+## What the tests cover
+
+`npm test` runs 32 integration tests over HTTP and decodes every output with Sharp:
+
+- **Originals**: served byte-identical, correct type and dimensions. The samples cover a 5000×3333 JPEG, a 1600×2400 portrait JPEG, a 3000×2000 WebP and a 1600×1000 PNG with alpha.
+- **Formats and sizes**: each sample to JPEG/WebP/AVIF at 320w, giving valid files with the aspect ratio kept.
+- **Transparency**: kept in PNG/WebP/AVIF output (transparent corner pixel); JPEG output is flattened to white.
+- **Geometry**: exact output size for every fit mode, entropy/attention crops, `rect` extraction and out-of-bounds rejection, and no upscaling.
+- **Quality**: q30 < q60 < q90 in bytes for every format.
+- **Negotiation**: `auto=format` by `Accept`, plus `Vary`.
+- **Statistics**: compression figures match file sizes.
+- **Rejected input**: 15 kinds of invalid or malicious URLs, including traversal attempts.
+- **Uploads**: content-sniffed (a PNG named `.jpg` is accepted as PNG), and JPEG/WebP/AVIF are accepted. GIF, TIFF, SVG, text, truncated, empty and >20 MB files are rejected, as is a non-multipart body.
+- **Next.js optimizer**: returns AVIF/WebP at configured widths, and refuses transformed URLs and widths not in the allowlist.
+- **Benchmark**: correct variant count, and 1920 is skipped for a 1600px source. Every variant's bytes, format and dimensions match the decoded file. Manifest and PSNR are present.
+- **Responsive markup**: frames emit the expected `srcset`/`sizes` for both strategies.
+
+## Known limitations
+
+- D runs on one local process with no persistent cache for transforms beyond HTTP `Cache-Control`. Repeated requests re-encode, and there's no edge or CDN layer.
+- Processing times depend on this machine and on load. AVIF encodes are CPU-heavy, so effort is lowered for interactivity (`compress` = effort 4, otherwise 2).
+- PSNR doesn't model perception, and Next.js vs Sharp PSNR includes small differences between resampling kernels. No SSIM or Butteraugli.
+- Resource Timing sizes can read 0 when a response comes from the memory cache. The UI then shows "size n/a". Browsers may also reuse a larger cached candidate from `srcset`, which is real browser behaviour.
+- Animated WebP/AVIF: only the first frame is processed.
+- The upload limit is enforced after the multipart body is parsed (plus an early `Content-Length` check). Production deployments should also limit body size at the proxy.
+- Uploaded images live only in the current tab's list; reload the page and they are no longer selectable, although the files stay on disk until the 2 h TTL.
+- Sample photos come from picsum.photos (Unsplash licence). The `npm run samples` script falls back to synthetic images when offline.
